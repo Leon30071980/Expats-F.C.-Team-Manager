@@ -1024,3 +1024,17 @@ button,input,select,textarea{font-family:inherit}
   body.formation-printing .fp-changes tr{break-inside:avoid}
   body:not(.formation-printing) #formation-print-root{display:none!important}
 }
+
+
+/* v1.56 — tipografia uniforme per stati manuali e automatici della rosa. */
+.roster-table .status-cell .inline-select,
+.roster-table .status-cell .inline-select option,
+.roster-table .status-cell .status-pill{
+  font-family:'Exo 2',Inter,Arial,sans-serif!important;
+  font-size:12px!important;
+  font-weight:800!important;
+  font-style:normal!important;
+  line-height:1.2!important;
+  letter-spacing:normal!important;
+  text-transform:none!important;
+}
