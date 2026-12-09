@@ -1,4 +1,4 @@
-/* EXPATS F.C. TEAM MANAGER — v1.54
+/* EXPATS F.C. TEAM MANAGER — v1.55
  * Frontend statico GitHub Pages + Google Sheets API (edit via OAuth) + GViz JSONP (pubblico).
  * Il controllo delle modifiche dipende dai permessi Google Drive sul foglio.
  */
@@ -6,7 +6,7 @@
   'use strict';
   const CFG = window.EXPATS_CONFIG;
   const SHEETS = ['Giocatori','Stagioni','Partite','Distinte','Pregresso','Tesseramenti','Ruoli','Stati','CampionatoClassifica','CampionatoPartite','CampionatoWidget','Formazioni','FormazioniPartite','EventiGol','IdoneitaRosa','FormazioniArchivio'];
-  const VERSION='v1.54';
+  const VERSION='v1.55';
   const FORMATION_SHEETS=new Set(['Formazioni','FormazioniPartite','FormazioniArchivio']);
   const PUBLIC_SHEETS=SHEETS.filter(s=>!FORMATION_SHEETS.has(s));
   const defaultCallable=label=>!/infortun|assen|ritirat|squalificat|sospes|cert.*med.*(?:scadut|mancant)|non.*tesserat|non.*verificat/i.test(String(label||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''));
@@ -15,7 +15,7 @@
     data: structuredClone(window.EXPATS_DEMO),
     source: 'demo', view: 'league', seasonId: '', rankingsAll: false, rosterScope: 'season',
     sort: {key:'number',dir:1}, search:'', filter:'TUTTI', leagueTab:'calendario',
-    token: '', accountEmail:'', sheetIds: {}, schemaReady:false, busy: false, inlineSaving:false, lastError: '', formationDraft:null, formationMatchId:'', formationRecordId:'', formationNew:false, formationPickerSlot:null, formationRotation:{half:25,interval:10,maxChanges:3}, athleteRecords:[],athleteError:'',athleteReady:false, analyticsRows:null,analyticsError:'',analyticsDays:30,analyticsLoading:false, finance:null,financeReady:false,financeError:'',financeLoading:false,financeTab:'movimenti', financeSort:{key:'name',dir:1}, financeDetailSort:{key:'name',dir:1}, formationReady:false,formationError:'', lastSync:'',publicWarnings:[]
+    token: '', tokenExpiresAt:0, authPending:false, accountEmail:'', sheetIds: {}, schemaReady:false, busy: false, inlineSaving:false, lastError: '', formationDraft:null, formationMatchId:'', formationRecordId:'', formationNew:false, formationPickerSlot:null, formationRotation:{half:25,interval:10,maxChanges:3}, athleteRecords:[],athleteError:'',athleteReady:false, analyticsRows:null,analyticsError:'',analyticsDays:30,analyticsLoading:false, finance:null,financeReady:false,financeError:'',financeLoading:false,financeTab:'movimenti', financeSort:{key:'name',dir:1}, financeDetailSort:{key:'name',dir:1}, formationReady:false,formationError:'', lastSync:'',publicWarnings:[]
   };
   const $ = (sel, root=document) => root.querySelector(sel);
   const el = (name, attrs={}) => Object.assign(document.createElement(name), attrs);
@@ -98,7 +98,7 @@
   const uid = prefix => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,9)}`;
   const toast = (message, error=false) => { const root=$('#toast-root'); root.innerHTML=`<div class="toast ${error?'error':''}" role="status">${esc(message)}</div>`; setTimeout(()=>root.replaceChildren(),5500); };
   const safeError = error => String(error?.message||error||'Operazione non riuscita').slice(0,300);
-  const editor = () => !!state.token;
+  const editor = () => !!state.token && !!adminEmail() && state.accountEmail===adminEmail() && state.tokenExpiresAt>Date.now();
   // Solo l'account Google configurato può utilizzare la funzione Elimina.
   // NOTA: è un controllo di interfaccia; la sicurezza dei dati dipende anche dai
   // permessi di modifica del Google Sheet. Non condividerlo con altri editor.
@@ -111,7 +111,7 @@
     const result=await fetch('https://openidconnect.googleapis.com/v1/userinfo',{
       headers:{Authorization:`Bearer ${state.token}`}
     });
-    if (!result.ok) throw new Error('Impossibile verificare il tuo account Google. Esci e accedi nuovamente.');
+    if (!result.ok) {if(result.status===401){clearPrivateSession();render();}throw new Error('Impossibile verificare il tuo account Google. Esci e accedi nuovamente.');}
     const user=await result.json();
     if(!user.email || user.email_verified===false)throw new Error('Indirizzo Google non verificato.');
     return String(user.email).trim().toLowerCase();
@@ -323,7 +323,8 @@
   function renderNav() {
     $('#nav').innerHTML=NAV.filter(([id])=>id==='formation'||id==='athletes'||id==='analytics'||id==='finance'?canManageFormation():id==='settings'?editor():true).map(([id,ico,label])=>`<button class="nav-item ${state.view===id?'active':''}" data-nav="${id}"><span class="nav-icon">${ico}</span>${esc(label)}</button>`).join('');
     $('#current-label').textContent=NAV.find(x=>x[0]===state.view)?.[2] || 'Panoramica';
-    $('#auth-btn').textContent=editor()?'Disconnetti Google':'Login';
+    $('#auth-btn').textContent=state.authPending?'Accesso in corso…':editor()?'Disconnetti Google':rememberedGoogle()?'Riconnetti Google':'Login';
+    $('#auth-btn').disabled=state.authPending;
     $('#auth-btn').className=editor()?'btn btn-secondary':'btn btn-outline';
     $('#live-dot').className='online-indicator '+(state.source==='drive'?'connected':'');
     $('#sidebar-source').textContent=state.source==='demo'?(CFG.spreadsheetId?'Sincronizzazione':'Anteprima dimostrativa'):editor()?'Google Drive connesso':'Expats F.C.';
@@ -2091,12 +2092,13 @@
     });
   }
   async function googleAPI(path,options={}) {
-    if(!state.token) throw new Error('Sessione scaduta: accedi nuovamente con Google.');
+    if(!state.token||state.tokenExpiresAt<=Date.now()){if(state.token){clearPrivateSession();render();}throw new Error('Sessione scaduta: riconnetti Google.');}
+    const requestToken=state.token;
     const url=`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(options.spreadsheetId||CFG.spreadsheetId)}${path}`;
-    const res=await fetch(url,{...options,headers:{Authorization:`Bearer ${state.token}`,...(options.body?{'Content-Type':'application/json'}:{}),...(options.headers||{})}});
+    const res=await fetch(url,{...options,headers:{Authorization:`Bearer ${requestToken}`,...(options.body?{'Content-Type':'application/json'}:{}),...(options.headers||{})}});
     const body=await res.json().catch(()=>({}));
     if(!res.ok) {
-      if(res.status===401){clearPrivateSession();render();}
+      if(res.status===401&&state.token===requestToken){clearPrivateSession();render();}
       throw new Error(body.error?.message||`Errore Google Sheets HTTP ${res.status}`);
     }
     return body;
@@ -2264,35 +2266,82 @@
     } finally{$('#refresh-btn').disabled=false;}
   }
   function clearPrivateSession(){
-    state.token='';state.accountEmail='';state.sheetIds={};state.schemaReady=false;
+    forgetSessionToken();clearTimeout(googleExpiryTimer);googleExpiryTimer=null;
+    state.token='';state.tokenExpiresAt=0;state.accountEmail='';state.sheetIds={};state.schemaReady=false;
     state.formationReady=false;state.formationError='';state.formationCleanupWarning='';state.data.formationsArchive=[];state.data.formations=[];state.data.matchFormations=[];
     state.athleteRecords=[];state.athleteReady=false;state.athleteError='';state.analyticsRows=null;state.analyticsError='';state.formationDraft=null;state.formationRecordId='';state.formationNew=false;
     state.finance=null;state.financeRaw=null;state.financeReady=false;state.financeError='';closeModal();
   }
+  // Solo token a breve durata nella sessione della scheda. Nessuna password,
+  // refresh token o token persistente in localStorage. Il flag locale non autorizza nulla.
+  const GOOGLE_SESSION_KEY='expats.fc.google.session.v1';
+  const GOOGLE_REMEMBER_KEY='expats.fc.google.remember.v1';
+  let googleExpiryTimer=null;
+  function rememberedGoogle(){try{return localStorage.getItem(GOOGLE_REMEMBER_KEY)==='1';}catch(_){return false;}}
+  function setGoogleRemembered(value){try{if(value)localStorage.setItem(GOOGLE_REMEMBER_KEY,'1');else localStorage.removeItem(GOOGLE_REMEMBER_KEY);}catch(_){}}
+  function forgetSessionToken(){try{sessionStorage.removeItem(GOOGLE_SESSION_KEY);}catch(_){}}
+  function validGoogleSession(value,now=Date.now()){
+    return !!value&&typeof value.token==='string'&&value.token.length>0&&value.clientId===CFG.googleClientId&&value.spreadsheetId===CFG.spreadsheetId&&Number.isFinite(value.expiresAt)&&value.expiresAt>now+5000&&value.expiresAt<=now+3600000;
+  }
+  function storedGoogleSession(){
+    try{const value=JSON.parse(sessionStorage.getItem(GOOGLE_SESSION_KEY)||'null');if(validGoogleSession(value))return value;}catch(_){}
+    forgetSessionToken();return null;
+  }
+  function saveGoogleSession(){
+    const value={token:state.token,expiresAt:state.tokenExpiresAt,clientId:CFG.googleClientId,spreadsheetId:CFG.spreadsheetId};
+    if(validGoogleSession(value))try{sessionStorage.setItem(GOOGLE_SESSION_KEY,JSON.stringify(value));}catch(_){}
+  }
+  function scheduleGoogleExpiry(){
+    clearTimeout(googleExpiryTimer);
+    const token=state.token;
+    googleExpiryTimer=setTimeout(()=>{if(state.token!==token)return;clearPrivateSession();render();toast('Sessione Google scaduta. Premi Riconnetti Google.');},Math.max(0,state.tokenExpiresAt-Date.now()));
+  }
+  async function establishGoogleSession(value){
+    if(!validGoogleSession(value))throw new Error('Sessione Google scaduta.');
+    state.token=value.token;state.tokenExpiresAt=value.expiresAt;state.accountEmail='';
+    const email=await verifyGoogleIdentity();
+    if(email!==adminEmail()||!email)throw new Error('Accesso amministrativo riservato all’account configurato.');
+    const meta=await googleAPI('?fields=sheets(properties(sheetId,title))');
+    if(state.token!==value.token||state.tokenExpiresAt<=Date.now())throw new Error('Sessione Google non più valida.');
+    state.sheetIds=Object.fromEntries((meta.sheets||[]).map(s=>[s.properties.title,s.properties.sheetId]));
+    if(PUBLIC_SHEETS.some(n=>state.sheetIds[n]===undefined))throw new Error('Database Google Sheets non inizializzato: mancano alcune schede.');
+    state.accountEmail=email;
+    saveGoogleSession();setGoogleRemembered(true);scheduleGoogleExpiry();
+  }
+  async function restoreGoogleSession(){
+    const value=storedGoogleSession();
+    if(!value){await refreshData();return;}
+    state.authPending=true;render();
+    try{await establishGoogleSession(value);}
+    catch(_){clearPrivateSession();}
+    finally{state.authPending=false;await refreshData();render();}
+  }
   async function auth() {
+    if(state.authPending)return;
     if(editor()) {
-      const token=state.token;clearPrivateSession();
-      // Nascondi immediatamente tutte le schermate private, anche se la rete è lenta.
+      const token=state.token;clearPrivateSession();setGoogleRemembered(false);
       render();
       try{window.google?.accounts.oauth2.revoke(token,()=>{});}catch(_){}
       await refreshData();toast('Sessione Google disconnessa.');return;
     }
     if(!CFG.googleClientId||!CFG.spreadsheetId){toast('Configura spreadsheetId e googleClientId nel file config.js.',true);return;}
     if(!window.google?.accounts?.oauth2){toast('Il servizio di accesso Google non è disponibile: verifica la connessione o il blocco popup.',true);return;}
-    const client=google.accounts.oauth2.initTokenClient({client_id:CFG.googleClientId,scope:'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email',callback:async(response)=>{
-      if(response.error||!response.access_token){toast('Accesso Google non riuscito.',true);return;}
-      state.token=response.access_token;state.accountEmail='';
-      try {
-        state.accountEmail=await verifyGoogleIdentity();
-        if(state.accountEmail!==adminEmail())throw new Error('Accesso amministrativo riservato all’account configurato. I dati pubblici restano disponibili senza login.');
-        const meta=await googleAPI('?fields=sheets(properties(sheetId,title))');
-        state.sheetIds=Object.fromEntries((meta.sheets||[]).map(s=>[s.properties.title,s.properties.sheetId]));
-        if(PUBLIC_SHEETS.some(n=>state.sheetIds[n]===undefined))throw new Error('Database Google Sheets non inizializzato: mancano alcune schede.');
-        state.view='league';state.leagueTab='calendario';
-        await refreshData();toast('Google connesso. La scrittura è consentita solo a chi ha permessi sul foglio.');
-      } catch(error){clearPrivateSession();toast(safeError(error),true);render();}
-    }});
-    client.requestAccessToken({prompt:'select_account'});
+    state.authPending=true;render();
+    const reconnect=rememberedGoogle();
+    const fail=message=>{state.authPending=false;render();toast(message,true);};
+    try{
+      const client=google.accounts.oauth2.initTokenClient({client_id:CFG.googleClientId,scope:'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email',error_callback:()=>fail('Accesso interrotto o popup bloccato. Riprova.'),callback:async(response)=>{
+        if(response.error||!response.access_token){fail('Accesso Google non riuscito.');return;}
+        try{
+          const seconds=Math.min(3600,Number(response.expires_in));
+          if(!Number.isFinite(seconds)||seconds<=10)throw new Error('Durata della sessione Google non valida.');
+          await establishGoogleSession({token:response.access_token,expiresAt:Date.now()+seconds*1000-5000,clientId:CFG.googleClientId,spreadsheetId:CFG.spreadsheetId});
+          await refreshData();toast('Google connesso. La sessione resta attiva fino alla scadenza.');
+        }catch(error){clearPrivateSession();toast(safeError(error),true);}
+        finally{state.authPending=false;render();}
+      }});
+      client.requestAccessToken(reconnect?{prompt:'',login_hint:adminEmail()}:{prompt:'select_account'});
+    }catch(error){fail(safeError(error));}
   }
   const cell = value=>({userEnteredValue:typeof value==='number'?{numberValue:value}:{stringValue:String(value??'')}});
   const rowCells=values=>({values:values.map(cell)});
@@ -2887,5 +2936,5 @@
   // Pulisce eventuali preferenze/identificatori salvati dalla precedente v1.35.
   try{localStorage.removeItem('expats.analytics.choice.v135');sessionStorage.removeItem('expats.analytics.session.v135');}catch(_){}
   analyticsTrackPage();
-  if(CFG.spreadsheetId) refreshData();
+  if(CFG.spreadsheetId) restoreGoogleSession();
 })();
