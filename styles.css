@@ -1038,3 +1038,7 @@ button,input,select,textarea{font-family:inherit}
   letter-spacing:normal!important;
   text-transform:none!important;
 }
+
+/* v1.57 — presenze effettive accanto alla quota, senza modificare gli importi. */
+.finance-balances .finance-appearance-count{display:inline;font-size:10px;font-weight:600;white-space:nowrap;color:#a2b5ce}
+.finance-balances .finance-appearance-count.finance-sync-needed{color:#ffd292;font-weight:700}
