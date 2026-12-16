@@ -1,4 +1,4 @@
-/* EXPATS F.C. TEAM MANAGER — v1.56
+/* EXPATS F.C. TEAM MANAGER — v1.57
  * Frontend statico GitHub Pages + Google Sheets API (edit via OAuth) + GViz JSONP (pubblico).
  * Il controllo delle modifiche dipende dai permessi Google Drive sul foglio.
  */
@@ -6,7 +6,7 @@
   'use strict';
   const CFG = window.EXPATS_CONFIG;
   const SHEETS = ['Giocatori','Stagioni','Partite','Distinte','Pregresso','Tesseramenti','Ruoli','Stati','CampionatoClassifica','CampionatoPartite','CampionatoWidget','Formazioni','FormazioniPartite','EventiGol','IdoneitaRosa','FormazioniArchivio'];
-  const VERSION='v1.56';
+  const VERSION='v1.57';
   const FORMATION_SHEETS=new Set(['Formazioni','FormazioniPartite','FormazioniArchivio']);
   const PUBLIC_SHEETS=SHEETS.filter(s=>!FORMATION_SHEETS.has(s));
   const defaultCallable=label=>!/infortun|assen|ritirat|squalificat|sospes|cert.*med.*(?:scadut|mancant)|non.*tesserat|non.*verificat/i.test(String(label||'').normalize('NFD').replace(/[\u0300-\u036f]/g,''));
@@ -1358,14 +1358,22 @@
     if(key==='status')return cents(paid)>cents(r.amount)?'A credito':cents(paid)===cents(r.amount)?'Saldato':r.due&&r.due<finIsoToday()?'Scaduto':paid>0?'Parziale':'Da saldare';
     return r[key];
   }
+  // Mostra le presenze effettive della stagione accanto all'importo salvato.
+  // Non attribuire a un importo non sincronizzato un numero di gare errato.
+  function financeAppearanceCell(amount,played){
+    const count=positiveInt(played);
+    const stale=cents(amount)!==count*cents(FEE_RATES.appearance);
+    return '<td>'+money(amount)+' <small class="finance-appearance-count'+(stale?' finance-sync-needed':'')+'"'+(stale?' title="Importo salvato diverso dalla quota calcolata sulle presenze attuali. Verifica prima di sincronizzare."':'')+'>('+count+' '+(count===1?'presenza':'presenze')+(stale?' attuali':'')+')</small></td>';
+  }
   function renderPlayerBalances(){
     if(!state.athleteReady)return '<p class="import-error">Tesseramenti CSI non disponibili: aggiorna i Dati Atleti prima di visualizzare le quote.</p>';
     const registered=financeRegistered(state.seasonId);
     const groups=financeSortRows(financePlayerBalances(state.seasonId).filter(g=>registered.has(g.playerId)),state.financeSort,financeBalanceSortValue);
+    const played=new Map(statsForSeason(state.seasonId).map(p=>[p.id,positiveInt(p.played)]));
     const rows=groups.map(g=>{
       const status=g.pending>0?'debt':g.credit>0?'credit':'settled';
       const chip=g.pending>0?'<span class="chip danger">In debito</span>':g.credit>0?'<span class="chip success">A credito</span>':'<span class="chip neutral">In pari</span>';
-      const parts=g.needsSync?'<td colspan="3" class="finance-sync-needed">'+money(g.fixed)+' · Da sincronizzare</td>':'<td>'+money(g.enrollment)+'</td><td>'+money(g.registration)+'</td><td>'+money(g.appearances)+'</td>';
+      const parts=g.needsSync?'<td colspan="3" class="finance-sync-needed">'+money(g.fixed)+' · Da sincronizzare</td>':'<td>'+money(g.enrollment)+'</td><td>'+money(g.registration)+'</td>'+financeAppearanceCell(g.appearances,played.get(g.playerId)||0);
       return '<tr class="finance-balance-'+status+'"><td class="finance-jersey">'+financeJersey(g.playerId)+'</td><td><strong>'+esc(financePlayerName(g.playerId))+'</strong></td>'+parts+'<td>'+money(g.extra)+'</td><td>'+money(g.total)+'</td><td>'+money(g.paid)+'</td><td class="'+(g.pending>0?'finance-debt-value':'finance-zero-value')+'">'+money(g.pending)+'</td><td class="'+(g.credit>0?'finance-credit-value':'finance-zero-value')+'">'+money(g.credit)+'</td><td>'+chip+'</td><td><button class="btn btn-secondary btn-small" data-action="finance-pay-fee" data-id="'+esc(g.target.id)+'">Versamento</button></td></tr>';
     }).join('');
     return (groups.some(g=>g.needsSync)?'<p class="notice finance-sync-needed">Sono presenti quote con la tariffa precedente. Premi Sincronizza quote per ricalcolarle e visualizzare le tre componenti; fino ad allora valgono gli importi salvati.</p>':'')+'<div class="table-shell"><table class="data-table finance-table finance-balances"><thead><tr>'+financeSortHeader(financeBalanceColumns,'balance')+'</tr></thead><tbody>'+(rows||'<tr><td colspan="12">Nessuna quota per questa stagione. Sincronizza le quote o aggiungi un debito.</td></tr>')+'</tbody></table></div>';
